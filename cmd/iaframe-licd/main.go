@@ -3,6 +3,7 @@
 //
 //	iaframe-licd servir      [--escuchar unix:/run/iaframe-licd/agent.sock] [--estado /var/lib/iaframe-licd]
 //	iaframe-licd estado      Comprueba el TPM y la AK y muestra el hardware (sin servidor)
+//	iaframe-licd raices-ek   [--salida raices_ek] Cadena de certificados de la EK: qué raíz va en licence-generator/raices_ek/
 //	iaframe-licd version
 //	iaframe-licd instalar    (Windows) Registra el servicio "IaFrameLicd" con arranque automático y reinicio tras fallo
 //	iaframe-licd desinstalar (Windows)
@@ -41,6 +42,7 @@ func main() {
 	fs := flag.NewFlagSet(orden, flag.ExitOnError)
 	escuchar := fs.String("escuchar", direccionPorDefecto, "unix:/ruta.sock o tcp:127.0.0.1:puerto (solo loopback)")
 	estado := fs.String("estado", dirEstadoPorDefecto, "carpeta de estado (AK del TPM)")
+	salida := fs.String("salida", "raices_ek", "raices-ek: carpeta donde se guardan la raíz y las intermedias")
 	_ = fs.Parse(args)
 
 	switch orden {
@@ -55,6 +57,9 @@ func main() {
 		defer a.Cerrar()
 		tpm, ak := a.Estado()
 		datos := map[string]any{"version": version, "tiene_tpm": tpm, "tiene_ak": ak, "hardware": a.Hardware()}
+		if tpm && !ak && notaAK != "" {
+			datos["nota_ak"] = notaAK
+		}
 		if tpm { // Fabricante y emisor de la EK: qué raíz hace falta en licence-generator/raices_ek/
 			if inv, err := a.Inventario(); err == nil {
 				datos["tpm"] = inv
@@ -67,6 +72,12 @@ func main() {
 		if !tpm {
 			os.Exit(1)
 		}
+	case "raices-ek":
+		a := nuevoAgente(*estado)
+		defer a.Cerrar()
+		if err := raicesEK(a, *salida); err != nil {
+			log.Fatalf("[licd] %v", err)
+		}
 	case "version":
 		fmt.Println(version)
 	case "instalar":
@@ -78,18 +89,19 @@ func main() {
 			log.Fatalf("[licd] %v", err)
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "orden desconocida: %s (servir, estado, version, instalar, desinstalar)\n", orden)
+		fmt.Fprintf(os.Stderr, "orden desconocida: %s (servir, estado, raices-ek, version, instalar, desinstalar)\n", orden)
 		os.Exit(2)
 	}
 }
 
 func nuevoAgente(dirEstado string) *agente.Agente {
 	return agente.Nuevo(agente.Config{
-		DirEstado: dirEstado,
-		AbrirTPM:  func() (*attest.TPM, error) { return attest.OpenTPM(&attest.OpenConfig{}) },
-		Hardware:  hw.Leer,
-		Ahora:     time.Now,
-		Registro:  log.Printf,
+		DirEstado:     dirEstado,
+		AbrirTPM:      func() (*attest.TPM, error) { return attest.OpenTPM(&attest.OpenConfig{}) },
+		AbrirTPMCrudo: abrirTPMCrudo,
+		Hardware:      hw.Leer,
+		Ahora:         time.Now,
+		Registro:      log.Printf,
 	})
 }
 

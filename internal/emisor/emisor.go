@@ -68,7 +68,7 @@ func Emitir(s protocolo.SolicitudTPM, op Opciones) (*Emision, error) {
 	e.EKSHA256 = hex.EncodeToString(h[:])
 
 	if !op.SinValidarEK {
-		emisorEK, err := validarEK(ek, ekPub, op)
+		emisorEK, err := validarEK(ek, ekPub, s.CadenaDER, op)
 		if err != nil {
 			return nil, fmt.Errorf("la EK no es de un TPM físico de un fabricante permitido: %w", err)
 		}
@@ -129,50 +129,36 @@ func limpiarCriticas(c *x509.Certificate) {
 	c.UnhandledCriticalExtensions = quedan
 }
 
-func validarEK(ek protocolo.EK, ekPub crypto.PublicKey, op Opciones) (string, error) {
+func validarEK(ek protocolo.EK, ekPub crypto.PublicKey, cadenaTPM [][]byte, op Opciones) (string, error) {
 	raices, intermedios, err := cargarCertificados(op.DirRaices)
 	if err != nil {
 		return "", err
 	}
-	der := ek.CertificadoDER
-	if len(der) == 0 {
-		if ek.CertificadoURL == "" {
-			return "", errors.New("la EK no trae certificado ni URL del fabricante")
-		}
-		if der, err = descargar(op.ClienteHTTP, ek.CertificadoURL); err != nil {
-			return "", fmt.Errorf("no se pudo descargar el certificado de la EK: %w", err)
-		}
+	// Intermedias de la NV del TPM (Intel PTT) y, si faltan, las que publica el fabricante (AIA). Un fallo aquí no es definitivo:
+	// la intermedia que falte puede estar en raices_ek/; decide la verificación
+	cadena, errCadena := CadenaEK(ek, cadenaTPM, op.ClienteHTTP)
+	if len(cadena) == 0 {
+		return "", errCadena
 	}
-	cert, err := attest.ParseEKCertificate(der)
-	if err != nil {
-		return "", fmt.Errorf("certificado de la EK ilegible: %w", err)
-	}
+	cert := cadena[0].Cert
 	certPub, ok := cert.PublicKey.(*rsa.PublicKey)
 	if !ok || !certPub.Equal(ekPub) {
 		return "", errors.New("el certificado no es de la EK presentada")
 	}
-	limpiarCriticas(cert)
-	// Intermedios por AIA (los fTPM y algunos dTPM no los incluyen)
-	actual := cert
-	for i := 0; i < 4 && len(actual.IssuingCertificateURL) > 0; i++ {
-		datos, err := descargar(op.ClienteHTTP, actual.IssuingCertificateURL[0])
-		if err != nil {
-			break
-		}
-		sig, err := parsearCertificado(datos)
-		if err != nil {
-			break
-		}
-		limpiarCriticas(sig)
-		intermedios.AddCert(sig)
-		actual = sig
+	certs := []*x509.Certificate{cert}
+	for _, e := range cadena[1:] {
+		intermedios.AddCert(e.Cert)
+		certs = append(certs, e.Cert)
 	}
 	_, err = cert.Verify(x509.VerifyOptions{
 		Roots: raices, Intermediates: intermedios,
 		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
-		CurrentTime: cert.NotBefore.Add(time.Minute), // La caducidad de un certificado de EK no cambia de qué TPM es la llave
+		CurrentTime: MomentoVerificacion(certs),
 	})
 	if err != nil {
+		if errCadena != nil {
+			return "", fmt.Errorf("la cadena no llega a una raíz permitida: %w (%v)", err, errCadena)
+		}
 		return "", fmt.Errorf("la cadena no llega a una raíz permitida: %w", err)
 	}
 	return cert.Issuer.String(), nil

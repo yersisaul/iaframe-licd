@@ -62,11 +62,12 @@ type Cita struct {
 
 // SolicitudTPM es el bloque "tpm" de la solicitud de licencia.
 type SolicitudTPM struct {
-	Version    int    `json:"version"`
-	Fabricante string `json:"fabricante,omitempty"`
-	EKs        []EK   `json:"eks"`
-	AK         AK     `json:"ak"`
-	Cita       Cita   `json:"cita"` // Nonce = SHA-256(AK.Public)[:20]; da al fabricante el reloj del TPM en la solicitud
+	Version    int      `json:"version"`
+	Fabricante string   `json:"fabricante,omitempty"`
+	EKs        []EK     `json:"eks"`
+	CadenaDER  [][]byte `json:"cadena_der,omitempty"` // Intermedias de la EK guardadas en la NV del TPM (Intel PTT): no se pueden descargar
+	AK         AK       `json:"ak"`
+	Cita       Cita     `json:"cita"` // Nonce = SHA-256(AK.Public)[:20]; da al fabricante el reloj del TPM en la solicitud
 }
 
 // Hardware son los componentes de la huella heredada, con la misma semántica que utils/hardware_fingerprint.py.

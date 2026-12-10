@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/google/go-attestation/attest"
 
+	"github.com/yersisaul/iaframe-licd/internal/nvcadena"
 	"github.com/yersisaul/iaframe-licd/internal/protocolo"
 	"github.com/yersisaul/iaframe-licd/internal/tpmattest"
 )
@@ -39,11 +41,12 @@ func fallo(codigo, formato string, args ...any) *ErrorAgente {
 }
 
 type Config struct {
-	DirEstado string                            // ak.blob (la AK cifrada por el TPM: solo se puede cargar en ese TPM)
-	AbrirTPM  func() (*attest.TPM, error)       // attest.OpenTPM en producción; el simulador en los tests
-	Hardware  func() protocolo.Hardware         // hw.Leer en producción
-	Ahora     func() time.Time                  // time.Now en producción
-	Registro  func(formato string, args ...any) // log.Printf en producción
+	DirEstado     string                             // ak.blob (la AK cifrada por el TPM: solo se puede cargar en ese TPM)
+	AbrirTPM      func() (*attest.TPM, error)        // attest.OpenTPM en producción; el simulador en los tests
+	AbrirTPMCrudo func() (io.ReadWriteCloser, error) // Opcional: lectura de la cadena de la EK en la NV (Intel PTT); nil = no se lee
+	Hardware      func() protocolo.Hardware          // hw.Leer en producción
+	Ahora         func() time.Time                   // time.Now en producción
+	Registro      func(formato string, args ...any)  // log.Printf en producción
 }
 
 type Agente struct {
@@ -259,6 +262,7 @@ func (a *Agente) Solicitud() (*protocolo.SolicitudTPM, error) {
 		if len(s.EKs) == 0 {
 			return fallo(protocolo.CodigoInterno, "ninguna EK del TPM se pudo serializar")
 		}
+		s.CadenaDER = a.cadenaNV()
 		p := a.ak.AttestationParameters()
 		s.AK = protocolo.AK{Public: p.Public, CreateData: p.CreateData, CreateAttestation: p.CreateAttestation, CreateSignature: p.CreateSignature}
 		nonce := tpmattest.NonceSolicitud(p.Public)
@@ -336,4 +340,52 @@ func (a *Agente) Liberar(cliente string) {
 	if a.lease.cliente == cliente {
 		a.lease.cliente = ""
 	}
+}
+
+// EKs devuelve las EK del TPM con su certificado (o la URL del fabricante), sin crear la AK ni tomar el lease.
+func (a *Agente) EKs() ([]protocolo.EK, [][]byte, error) {
+	var out []protocolo.EK
+	var cadena [][]byte
+	err := a.conTPM(func() error {
+		if err := a.abrir(); err != nil {
+			return err
+		}
+		eks, err := a.tpm.EKs()
+		if err != nil {
+			return fallo(protocolo.CodigoInterno, "no se pudo leer la EK del TPM: %v", err)
+		}
+		for _, ek := range eks {
+			der, err := x509.MarshalPKIXPublicKey(ek.Public)
+			if err != nil {
+				continue
+			}
+			e := protocolo.EK{PublicoDER: der, CertificadoURL: ek.CertificateURL}
+			if ek.Certificate != nil {
+				e.CertificadoDER = ek.Certificate.Raw
+			}
+			out = append(out, e)
+		}
+		cadena = a.cadenaNV()
+		return nil
+	})
+	return out, cadena, err
+}
+
+// cadenaNV lee las intermedias de la EK guardadas en la NV del TPM. Si no se puede (TPM sin ellas, permisos), la solicitud
+// sigue sin ellas: el emisor las descarga por AIA cuando el fabricante las publica.
+func (a *Agente) cadenaNV() [][]byte {
+	if a.cfg.AbrirTPMCrudo == nil {
+		return nil
+	}
+	rw, err := a.cfg.AbrirTPMCrudo()
+	if err != nil {
+		a.cfg.Registro("[licd] no se pudo abrir el TPM para leer la cadena de la EK: %v", err)
+		return nil
+	}
+	defer rw.Close()
+	cadena, err := nvcadena.Leer(rw)
+	if err != nil && len(cadena) == 0 {
+		a.cfg.Registro("[licd] no se pudo leer la cadena de la EK de la NV: %v", err)
+	}
+	return cadena
 }

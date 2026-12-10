@@ -17,3 +17,5 @@ func instalarServicio(string, string) error {
 }
 
 func desinstalarServicio() error { return instalarServicio("", "") }
+
+const notaAK = ""

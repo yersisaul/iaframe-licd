@@ -138,3 +138,8 @@ func desinstalarServicio() error {
 	fmt.Printf("Servicio %s desinstalado (la AK sigue en %s)\n", nombreServicio, dirEstadoPorDefecto)
 	return nil
 }
+
+// notaAK: en Windows la AK es una llave del proveedor PCP de la cuenta que la creó (el servicio IaFrameLicd, LocalSystem).
+const notaAK = "En Windows la AK pertenece a la cuenta del servicio IaFrameLicd (LocalSystem): ejecutado desde otra cuenta, " +
+	"'estado' no la ve y muestra tiene_ak=false aunque el servicio sí la tenga. Lo que cuenta es lo que ve el servicio: " +
+	"si el host publica su solicitud de licencia en el core, la AK está bien."

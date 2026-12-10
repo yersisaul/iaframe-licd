@@ -67,6 +67,7 @@ C:\IaFrame\iaframe-licd.exe desinstalar
 ```text
 iaframe-licd servir      [--escuchar unix:/run/iaframe-licd/agent.sock | tcp:127.0.0.1:47811] [--estado DIR]
 iaframe-licd estado      TPM, AK, hardware y emisor de la EK de este equipo (sale con 1 si no hay TPM)
+iaframe-licd raices-ek   [--salida raices_ek]  Cadena de la EK hasta la raíz del fabricante; guarda la raíz para raices_ek/
 iaframe-licd version
 iaframe-licd instalar    (Windows) servicio IaFrameLicd
 iaframe-licd desinstalar (Windows)
@@ -86,11 +87,49 @@ Ejemplo de `iaframe-licd estado`:
     "eks": [{ "tipo": "RSA", "sha256": "…", "emisor": "CN=…Intel…", "certificado_url": "https://ekop.intel.com/…" }]
   },
   "hardware": { "board_serial": "…", "machine_id": "…", "mac": "…" },
-  "version": "v1.0.0"
+  "version": "v1.1.0"
 }
 ```
 
-`emisor` (o el dominio de `certificado_url` en un fTPM de Intel o AMD) indica qué certificado raíz de fabricante hace falta en `licence-generator/raices_ek/` para emitir la licencia de ese equipo. `sin_certificado: true` significa que el TPM no trae certificado de fabricante: ese equipo no puede recibir una licencia v2 validada.
+`sin_certificado: true` significa que el TPM no trae certificado de fabricante: ese equipo no puede recibir una licencia v2 validada.
+
+En Windows, `estado` ejecutado desde una cuenta que no es la del servicio (LocalSystem) muestra `tiene_ak: false` y el aviso
+`Keyset does not exist`: la AK es una llave del proveedor PCP de la cuenta del servicio. Es normal (`nota_ak` lo explica).
+
+## Raíces de fabricante para `licence-generator/raices_ek/`
+
+`licd-emisor` solo emite una licencia v2 si el certificado de la EK del equipo encadena hasta un certificado raíz de
+`raices_ek/`. Para saber cuál es, ejecute en un equipo de cada fabricante o familia de TPM (no hace falta administrador):
+
+```powershell
+C:\IaFrame\iaframe-licd.exe raices-ek --salida C:\raices_ek
+```
+
+```bash
+docker exec iaframe-licd iaframe-licd raices-ek --salida /var/lib/iaframe-licd/raices_ek   # queda en el volumen iaframe-licd-estado
+```
+
+Muestra la cadena completa, la verifica igual que `licd-emisor` y guarda la raíz en PEM (`.crt`). Compruebe la huella SHA-256
+de la raíz con la que publica el fabricante y copie el `.crt` a `licence-generator/raices_ek/`: una raíz cubre a todos los
+equipos de ese fabricante. Las intermedias no hace falta copiarlas:
+
+- Las que el TPM guarda en su NV (Intel PTT: `CSME … PTT` → `Kernel CA` → `ROM CA`, propias de cada chip) viajan en la
+  solicitud (`tpm.cadena_der`, desde v1.1.0).
+- Las demás las descarga `licd-emisor` de la URL de AIA de cada certificado (Intel: `tsci.intel.com`).
+
+Ejemplo en un portátil Intel Alder Lake (PTT):
+
+```text
+1. [EK]          emisor CN=CSME ADL PTT  01SVN                         origen TPM
+2. [intermedia]  CN=CSME ADL PTT  01SVN                                origen TPM
+3. [intermedia]  CN=CSME ADL SVN01 Kernel CA                           origen TPM
+4. [intermedia]  CN=CSME ADL ROM CA                                    origen TPM
+5. [intermedia]  ODCA 2 CSME P_ADL 00002983 Issuing CA                 origen tsci.intel.com
+6. [intermedia]  ODCA CA2 CSME Intermediate CA                         origen tsci.intel.com
+7. [RAÍZ]        OnDie CA Root Cert Signing (Intel Corporation)        origen tsci.intel.com
+   SHA-256: beb40bb7507b33967226aa80e084749fbb6593893c642e818d682e9a8d07fc24
+✓ cadena verificada
+```
 
 ## Estado y recuperación
 

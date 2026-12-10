@@ -1,0 +1,25 @@
+# Agente iaframe-licd en Linux sin Docker (o con el host en Docker montando /run/iaframe-licd).
+#   install -m 0755 iaframe-licd_linux_amd64 /usr/local/bin/iaframe-licd
+#   install -m 0644 iaframe-licd.service /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now iaframe-licd
+[Unit]
+Description=Agente de licencia de IaFrame (TPM 2.0)
+After=local-fs.target
+ConditionPathExists=/dev/tpmrm0
+
+[Service]
+ExecStart=/usr/local/bin/iaframe-licd servir --escuchar unix:/run/iaframe-licd/agent.sock --estado /var/lib/iaframe-licd
+StateDirectory=iaframe-licd
+RuntimeDirectory=iaframe-licd
+RuntimeDirectoryMode=0750
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+DeviceAllow=/dev/tpmrm0 rw
+DevicePolicy=closed
+
+[Install]
+WantedBy=multi-user.target

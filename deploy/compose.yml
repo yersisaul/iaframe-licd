@@ -1,0 +1,39 @@
+# =====================================================================================================================
+#  iaframe-licd en Docker - el agente de licencia SOLO (sin el host IaFrame)
+#
+#  Normalmente NO hace falta este archivo: los compose del host (iaframe/docker/compose.yml y compose.standalone.yml) ya
+#  incluyen el agente. Úselo para:
+#    - comprobar el TPM de un equipo antes de instalar IaFrame (inventario de la flota)
+#    - un host IaFrame instalado sin Docker en Linux que se conecta al socket /run/iaframe-licd/agent.sock
+# =====================================================================================================================
+#
+# Requisitos: Linux x64/arm64, Docker Compose v2 y TPM 2.0 habilitado en la BIOS (debe existir /dev/tpmrm0).
+#
+#   ls -l /dev/tpmrm0
+#   docker compose -f deploy/compose.yml up -d
+#   docker exec iaframe-licd iaframe-licd estado     # "tiene_tpm": true y "tiene_ak": true = listo
+#   docker compose -f deploy/compose.yml logs -f
+#   docker compose -f deploy/compose.yml down        # NUNCA "down -v": borra la AK y la licencia deja de valer
+#
+# El socket queda en el volumen iaframe-licd-socket. Para un host fuera de Docker, cambie ese volumen por una carpeta del
+# equipo:   - /run/iaframe-licd:/run/iaframe-licd
+# =====================================================================================================================
+
+services:
+  iaframe-licd:
+    image: ghcr.io/yersisaul/iaframe-licd:${IAFRAME_LICD_VERSION:-1}   # Imagen pública; 1 = la última 1.x
+    container_name: iaframe-licd
+    restart: unless-stopped
+    devices:
+      - /dev/tpmrm0:/dev/tpmrm0                     # TPM 2.0 del equipo (gestor de recursos del kernel)
+    volumes:
+      - iaframe-licd-estado:/var/lib/iaframe-licd   # AK del TPM (cifrada por el propio TPM)
+      - iaframe-licd-socket:/run/iaframe-licd       # Socket por el que habla el host
+      - /etc/machine-id:/etc/machine-id:ro          # Identidad del equipo que se muestra en el core
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "3" }
+
+volumes:
+  iaframe-licd-estado:
+  iaframe-licd-socket:

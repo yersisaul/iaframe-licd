@@ -1,0 +1,4 @@
+dist/
+*.exe
+/iaframe-licd
+/licd-emisor

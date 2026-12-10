@@ -1,0 +1,113 @@
+# CI y release del agente de licencia iaframe-licd.
+#
+#   push / PR a main ... go vet (linux y windows) y pruebas con el TPM simulado de go-tpm-tools (cgo + OpenSSL)
+#   tag vX.Y.Z ......... lo anterior + binarios (Windows/Linux, amd64/arm64) en la release de GitHub + imagen multiarquitectura en GHCR
+#
+# Binarios de la release (nombres fijos: los descargan el CI de iaframe y licence-generator):
+#   iaframe-licd_windows_amd64.exe  iaframe-licd_linux_amd64  iaframe-licd_linux_arm64
+#   licd-emisor_windows_amd64.exe   licd-emisor_linux_amd64   SHA256SUMS
+# Imagen: ghcr.io/<owner>/iaframe-licd:X.Y.Z, :X.Y y :X (compose del host usa :X)
+
+name: CI y release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    name: Pruebas (TPM simulado)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: OpenSSL (simulador de go-tpm-tools)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev
+      - name: Vet
+        run: |
+          go vet ./...
+          GOOS=windows go vet ./...
+      - name: Pruebas
+        run: go test -race -count=1 ./...
+
+  binarios:
+    name: Binarios
+    needs: pruebas
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Compilar
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          compilar() { # programa so arch
+            ext=""; [ "$2" = windows ] && ext=".exe"
+            CGO_ENABLED=0 GOOS=$2 GOARCH=$3 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o "dist/$1_$2_$3$ext" "./cmd/$1"
+          }
+          compilar iaframe-licd windows amd64
+          compilar iaframe-licd linux amd64
+          compilar iaframe-licd linux arm64
+          compilar licd-emisor windows amd64
+          compilar licd-emisor linux amd64
+          (cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+      - name: Release de GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "iaframe-licd $TAG" --generate-notes
+          gh release upload "$TAG" dist/* --clobber
+
+  imagen:
+    name: Imagen (GHCR)
+    needs: pruebas
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/iaframe-licd" >> "$GITHUB_ENV"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ github.ref_name }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
